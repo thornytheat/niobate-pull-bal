@@ -20,6 +20,13 @@
     "target_pull_mm_hr": 2.45,
     "target_convexity_mm": 1.35
   },
+  "baseline_adjudication": {
+    "drift_z_threshold": 2.0,
+    "furnace_quorum": 2,
+    "furnace_quorum_ratio": 0.5,
+    "persistence_commits": 2,
+    "min_furnace_samples": 1
+  },
   "stage_windows_ms": {
     "seeding": [0, 3600000],
     "necking": [3600000, 7200000],

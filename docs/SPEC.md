@@ -62,6 +62,33 @@
 - **幂等提交**：相同 `commit_key` 重复提交时直接返回首次记录（`replayed = True`），不重复叠加权重或推进 `occ_version`。
 - **乐观锁**：提交请求必须携带 `expected_occ_version`，若与当前检查点版本不一致则拒绝写入并返回冲突错误（HTTP `409`）。
 - **分片撤回**：`retract_shard(shard_id)` 查出该分片已提交的权重增量并执行反向抵消，标记分片为 `retracted` 且递增检查点版本号；重复撤回同一分片保持幂等。
+- **热场基准表**：`thermal_baselines` 按 `(recipe_version, generation)` 持久化系统裁定的热场基准（缩放剖面 + 证据累加器），每个配方代次至多一条 `is_active = 1`；基准的播种/采纳与权重提交在同一事务内落库。
+- **批装配表**：`batch_registry` 与 `batch_shards` 持久化逻辑批的分片暂存帧、定稿状态与定稿时的基准剖面/基态/增量，支持中断后续跑与定稿后单分片撤回重算。
+
+## 4.1 热场基准裁定契约 (`thermal_baseline`)
+
+热场基准（五通道 z-score 缩放剖面）由系统裁定，不再按单次上报重新拟合：
+
+| 场景 | 判定条件 | 处理动作 |
+| --- | --- | --- |
+| 无活跃基准 | 配方代次下无任何基准 | 以本批归约证据播种 generation 1（`decision = "seed"`） |
+| 单炉异常 | 某通道漂移炉数 < 法定人数（`furnace_quorum` 且占在检炉数比例 `furnace_quorum_ratio`），或方向不一致 | 基准保持不变（`decision = "reused"`），异常炉样本仍按 `meniscus_veto` 规则降权/熔断，不漏报 |
+| 多炉同向漂移（未达持久度） | 法定人数确认漂移但连续批次数 < `persistence_commits` | 基准保持不变（`decision = "held"`），漂移证据并入待定累加器，连续计数 `streak + 1` |
+| 保温罩老化式持续漂移 | `streak` 达到 `persistence_commits` | 由漂移窗口证据推导新一代基准并激活（`decision = "adopted"`），`streak` 清零 |
+| 配方回滚 | `publish-rule` 回到已有基准的配方代次 | 恢复该配方已裁定的最高代次基准（事件 `restored`） |
+
+- 基准推导是纯确定性的：通道均值/标准差由定点 `10^15` 锚点平移归约累加器计算，与读数分批、乱序无关。
+- 漂移度量：每炉每通道均值相对活跃基准的 z 位移 `|mean_f - mean_b| / std_b >= drift_z_threshold` 记为漂移炉。
+- 裁定参数见 `config/cz_recipe.json` 的 `baseline_adjudication` 节。
+
+## 4.2 逻辑批装配契约（分批上报等价）
+
+- 携带相同 `batch_id` 的上报视为同一逻辑批的分片：分片仅暂存（`status = "batch_pending"`），不推进 `occ_version`、不改变权重。
+- 任一分片携带 `finalize_batch = true` 时触发定稿：合并全部未撤回分片（跨分片按去重键再去重）、裁定一次热场基准、执行一次同步步进、推进一次 `occ_version`，并输出五态对账单（`status = "batch_finalized"`）。
+- 乱序分批与整批上报的拉速/凸度双项权重在 `1e-12` 容限内一致（定点整数累积 + 单次步进，实测为 0）。
+- 同批重试（相同 `commit_key`）只生效一次；定稿重试返回已存对账单，不重复步进。
+- 中断续跑：暂存分片与基准均在 WAL 日志中，进程重启后可继续补片并定稿。
+- 撤回：暂存分片撤回仅标记剔除（不推进 `occ_version`）；已定稿批的成员分片撤回时，按定稿时保存的基态/超参/基准剖面重算剩余分片步进并施加校正增量；全部成员撤回后权重精确回到批前状态。
 
 ## 5. HTTP API 契约
 
@@ -69,10 +96,11 @@
 | --- | --- | --- |
 | `GET /healthz` | 无 | `200`: `status`, `active_recipe`, `occ_version` |
 | `GET /routes` | 无 | `200`: `routes` 列表 |
-| `POST /niobate/ingest-align` | `commit_key`, `shard_id`, `expected_occ_version`, `recipe_version`, `frames[]`, 可选 `window_start_ms`, `window_end_ms`, `chunk_size` | `200`: `commit_key`, `replayed`, `occ_version`, `reduction_digest`, `weights`, `reconciliation`; 版本冲突 `409`, 工艺代次不匹配 `422` |
-| `GET /niobate/journal` | 无 | `200`: `checkpoint`, `active_rule`, `commits`, `shards` |
-| `POST /niobate/retract-shard` | `shard_id`, `reason` | `200`: `shard_id`, `retracted`, `occ_version`, `weights`; 未找到 `404` |
-| `POST /niobate/publish-rule` | `recipe_version`, `l2_lambda`, `learning_rate`, `max_grad_norm` | `200`: `recipe_version`, `occ_version`, `accumulator_reset` |
+| `POST /niobate/ingest-align` | `commit_key`, `shard_id`, `expected_occ_version`, `recipe_version`, `frames[]`, 可选 `window_start_ms`, `window_end_ms`, `chunk_size`, `batch_id`, `finalize_batch` | `200`: `commit_key`, `replayed`, `occ_version`, `reduction_digest`, `weights`, `baseline_statement`, `reconciliation`; 版本冲突 `409`, 工艺代次不匹配 `422` |
+| `GET /niobate/journal` | 无 | `200`: `checkpoint`, `active_rule`, `commits`, `shards`, `active_baselines`, `recent_baseline_events` |
+| `GET /niobate/baseline` | 查询参数 `recipe_version`（可选） | `200`: `active_baselines`, `baselines`, `recent_events`, `adjudication_config` |
+| `POST /niobate/retract-shard` | `shard_id`, `reason` | `200`: `shard_id`, `retracted`, `occ_version`, `scope`, `weights`; 未找到 `404` |
+| `POST /niobate/publish-rule` | `recipe_version`, `l2_lambda`, `learning_rate`, `max_grad_norm` | `200`: `recipe_version`, `occ_version`, `accumulator_reset`, `baseline_restored`, `active_baseline` |
 
 ## 6. CLI 命令契约
 
@@ -80,10 +108,11 @@
 python3 -m niobate_pull_bal demo
 python3 -m niobate_pull_bal bench --boules <N> --chunk <C>
 python3 -m niobate_pull_bal fault-replay
+python3 -m niobate_pull_bal baseline-replay
 python3 -m niobate_pull_bal serve --host <H> --port <P> --db <PATH>
 ```
 
-`bench` 输出标准 JSON，包含 `boules`, `chunk_size`, `elapsed_ms`, `throughput_frames_per_sec`, `p95_ms`, `peak_kb` 及 `five_state_verified` 字段。
+`bench` 输出标准 JSON，包含 `boules`, `chunk_size`, `elapsed_ms`, `throughput_frames_per_sec`, `p95_ms`, `peak_kb` 及 `five_state_verified` 字段。`baseline-replay` 输出热场基准裁定回放对账单：分批/整批权重最大偏差、单炉异常保持（`reused`）、保温罩老化多炉持续漂移采纳（`held` → `adopted`）、配方回滚基准恢复（`baseline_restored`）与同批重试幂等（`replayed`）。
 
 ## 7. 二期契约扩展预留
 

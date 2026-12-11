@@ -162,6 +162,72 @@ class TestApiAndCli(unittest.TestCase):
         self.assertGreater(float(out["throughput_frames_per_sec"]), 0.0)
         self.assertGreater(float(out["peak_kb"]), 0.0)
 
+    def test_batch_mode_split_reporting_over_http(self) -> None:
+        frames = [f.to_dict() for f in synthesize_furnace_stream(boules=24, seed=1403, include_shoulder_tail=True)]
+        shoulder = [f for f in frames if f["growth_stage"] == "shoulder"]
+        rest = [f for f in frames if f["growth_stage"] != "shoulder"]
+
+        s1, r1 = self._request(
+            "POST",
+            "/niobate/ingest-align",
+            {
+                "commit_key": "batch-sh-rest", "shard_id": "sh-rest", "expected_occ_version": 0,
+                "batch_id": "lot-http-1", "frames": rest,
+            },
+        )
+        self.assertEqual(s1, 200)
+        self.assertEqual(r1["status"], "batch_pending")
+        self.assertEqual(r1["occ_version"], 0)
+
+        s2, r2 = self._request(
+            "POST",
+            "/niobate/ingest-align",
+            {
+                "commit_key": "batch-sh-shoulder", "shard_id": "sh-shoulder", "expected_occ_version": 0,
+                "batch_id": "lot-http-1", "finalize_batch": True, "frames": shoulder,
+            },
+        )
+        self.assertEqual(s2, 200)
+        self.assertEqual(r2["status"], "batch_finalized")
+        self.assertEqual(r2["occ_version"], 1)
+        self.assertEqual(r2["shard_count"], 2)
+        self.assertTrue(r2["reconciliation"]["all_equivalent"])
+        self.assertIn("baseline_statement", r2)
+        self.assertEqual(r2["baseline_statement"]["decision"], "seed")
+
+        # Retrying the finalize call replays the stored batch statement.
+        s3, r3 = self._request(
+            "POST",
+            "/niobate/ingest-align",
+            {
+                "commit_key": "batch-sh-shoulder", "shard_id": "sh-shoulder", "expected_occ_version": 0,
+                "batch_id": "lot-http-1", "finalize_batch": True, "frames": shoulder,
+            },
+        )
+        self.assertEqual(s3, 200)
+        self.assertTrue(r3["replayed"])
+        self.assertEqual(r3["occ_version"], 1)
+
+        s4, baseline = self._request("GET", "/niobate/baseline")
+        self.assertEqual(s4, 200)
+        self.assertEqual(len(baseline["active_baselines"]), 1)
+        self.assertEqual(baseline["active_baselines"][0]["generation"], 1)
+        self.assertEqual(baseline["recent_events"][0]["event_type"], "seed")
+
+    def test_cli_baseline_replay_command(self) -> None:
+        code, out = execute_cli(["baseline-replay"])
+        self.assertEqual(code, 0)
+        assert out is not None
+        self.assertTrue(out["split_vs_whole"]["within_tolerance"])
+        self.assertEqual(out["split_vs_whole"]["max_abs_weight_diff"], 0.0)
+        self.assertEqual(out["single_furnace_anomaly"]["decision"], "reused")
+        self.assertTrue(out["single_furnace_anomaly"]["alarm_preserved"])
+        self.assertEqual(out["insulation_aging"]["first_batch"]["decision"], "held")
+        self.assertEqual(out["insulation_aging"]["second_batch"]["decision"], "adopted")
+        self.assertTrue(out["recipe_rollback"]["baseline_restored"])
+        self.assertTrue(out["retry"]["replayed"])
+        self.assertTrue(out["retry"]["occ_unchanged"])
+
 
 if __name__ == "__main__":
     unittest.main()

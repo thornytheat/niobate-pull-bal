@@ -33,6 +33,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replay meniscus oscillation veto, shoulder preservation, idempotency, and shard retraction",
     )
 
+    sub.add_parser(
+        "baseline-replay",
+        help="Replay thermal baseline adjudication: split/whole equivalence, anomaly hold, aging adoption, rollback",
+    )
+
     serve_cmd = sub.add_parser("serve", help="Start the standard-library HTTP API server")
     serve_cmd.add_argument("--host", default="0.0.0.0", help="Bind host address")
     serve_cmd.add_argument("--port", type=int, default=8080, help="Bind TCP port")
@@ -77,6 +82,15 @@ def execute_cli(argv: Sequence[str] | None = None) -> tuple[int, dict[str, objec
         try:
             payload = pipe.run_fault_replay()
             payload["command"] = "fault-replay"
+            return 0, payload
+        finally:
+            pipe.close()
+
+    if args.command == "baseline-replay":
+        pipe = NiobatePullPipeline(db_path=":memory:")
+        try:
+            payload = pipe.run_baseline_replay()
+            payload["command"] = "baseline-replay"
             return 0, payload
         finally:
             pipe.close()

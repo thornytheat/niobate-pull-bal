@@ -7,7 +7,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from niobate_pull_bal.crystal_journal.contracts import (
     DuplicateShardError,
@@ -36,6 +36,11 @@ REGISTERED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "POST",
         "path": "/niobate/publish-rule",
         "summary": "Publish a new process recipe generation and isolate accumulators",
+    },
+    {
+        "method": "GET",
+        "path": "/niobate/baseline",
+        "summary": "Inspect system-adjudicated thermal baselines and adjudication events",
     },
 )
 
@@ -87,6 +92,11 @@ class NiobateRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/niobate/journal":
             self._send_json(HTTPStatus.OK, self.server.pipeline.journal_snapshot())
             return
+        if parsed.path == "/niobate/baseline":
+            query = parse_qs(parsed.query)
+            recipe = query.get("recipe_version", [None])[0]
+            self._send_json(HTTPStatus.OK, self.server.pipeline.baseline_snapshot(recipe_version=recipe))
+            return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "route_not_found", "path": parsed.path})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -128,6 +138,8 @@ class NiobateRequestHandler(BaseHTTPRequestHandler):
                 window_end_ms=body.get("window_end_ms"),
                 chunk_size=int(body.get("chunk_size", 16)),
                 verify_equivalence=bool(body.get("verify_equivalence", True)),
+                batch_id=(str(body["batch_id"]) if body.get("batch_id") is not None else None),
+                finalize_batch=bool(body.get("finalize_batch", False)),
             )
         except OptimisticLockConflictError as exc:
             self._send_json(

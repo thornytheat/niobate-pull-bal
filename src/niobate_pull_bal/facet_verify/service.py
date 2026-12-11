@@ -12,6 +12,7 @@ from niobate_pull_bal.boule_feed.contracts import FurnaceFrame
 from niobate_pull_bal.boule_feed.service import ingest_and_clip, partition_by_furnace_shard, split_into_microbatches, synthesize_furnace_stream
 from niobate_pull_bal.crucible_sum.service import merge_reduction_states, reduce_frames, reduce_sharded_frames
 from niobate_pull_bal.facet_verify.contracts import BenchmarkReport, ExecutionModeSnapshot, ReconciliationLedger, ResidualReconciliation
+from niobate_pull_bal.melt_zscore.contracts import ThermalScalerProfile
 from niobate_pull_bal.melt_zscore.service import fit_thermal_scaler, transform_frames
 from niobate_pull_bal.meniscus_veto.contracts import ThermalEnvelope, VetoVerdict
 from niobate_pull_bal.meniscus_veto.service import evaluate_batch_veto, load_thermal_envelope
@@ -73,8 +74,9 @@ def _execute_mode(
     hyperparams: RidgeHyperparams,
     envelope: ThermalEnvelope,
     profile_frames: Sequence[FurnaceFrame],
+    profile: "ThermalScalerProfile | None" = None,
 ) -> tuple[ExecutionModeSnapshot, list[VetoVerdict]]:
-    scaler = fit_thermal_scaler(profile_frames, recipe_version=base_state.recipe_version)
+    scaler = profile if profile is not None else fit_thermal_scaler(profile_frames, recipe_version=base_state.recipe_version)
     red_states, accumulators, collected = [], [], []
     for group in groups:
         if not group:
@@ -104,8 +106,13 @@ def verify_five_state_equivalence(
     envelope: ThermalEnvelope,
     chunk_size: int = 12,
     shuffle_seed: int = 1403,
+    profile: "ThermalScalerProfile | None" = None,
 ) -> ReconciliationLedger:
-    """Verify bit-exact equivalence across single, micro-batch, full, shuffled, and sharded runs."""
+    """Verify bit-exact equivalence across single, micro-batch, full, shuffled, and sharded runs.
+
+    When ``profile`` is given (e.g. the system-adjudicated thermal baseline), all five
+    execution modes scale with that profile instead of refitting a per-call scaler.
+    """
     clean = list(ingest_and_clip(frames).accepted)
     shuffled = list(clean)
     random.Random(shuffle_seed).shuffle(shuffled)
@@ -120,7 +127,7 @@ def verify_five_state_equivalence(
     snapshots: dict[str, ExecutionModeSnapshot] = {}
     full_verdicts: list[VetoVerdict] = []
     for name, groups in mode_inputs:
-        snap, verdicts = _execute_mode(name, groups, base_state, hyperparams, envelope, clean)
+        snap, verdicts = _execute_mode(name, groups, base_state, hyperparams, envelope, clean, profile=profile)
         snapshots[name] = snap
         if name == "full_batch":
             full_verdicts = verdicts
