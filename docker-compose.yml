@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    ports:
+      - "18542:8080"
+    environment:
+      PYTHONPATH: /app/src
+      NIOBATE_DB_PATH: /tmp/niobate_journal.sqlite3
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3

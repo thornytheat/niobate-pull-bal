@@ -1,0 +1,26 @@
+{
+  "envelope_id": "ln-thermal-env-v4",
+  "melt_temp_c_bounds": [1242.0, 1272.0],
+  "radial_grad_k_cm": {
+    "nominal_max": 42.0,
+    "shoulder_max": 68.0,
+    "hard_ceiling": 85.0
+  },
+  "axial_grad_k_cm": {
+    "nominal_max": 38.0,
+    "shoulder_max": 62.0,
+    "hard_ceiling": 78.0
+  },
+  "meniscus_mm": {
+    "min_height": 1.8,
+    "max_height": 6.4,
+    "oscillation_warn_mm": 0.45,
+    "oscillation_veto_mm": 1.15
+  },
+  "pull_mm_hr": {
+    "min_rate": 0.4,
+    "max_rate": 5.5
+  },
+  "shoulder_long_tail_floor_weight": 0.72,
+  "outlier_soft_decay_alpha": 1.8
+}

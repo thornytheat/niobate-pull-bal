@@ -1,0 +1,30 @@
+{
+  "recipe_version": "cz-ln-2026.04",
+  "crystal_system": "LiNbO3-congruent",
+  "seed_orientation": "Z-cut",
+  "feature_channels": [
+    "radial_grad_k_cm",
+    "axial_grad_k_cm",
+    "crucible_rpm",
+    "pull_mm_hr",
+    "meniscus_mm"
+  ],
+  "missing_sentinels": [-9999.0, -999.0, -99.99],
+  "ridge_hyperparams": {
+    "l2_lambda": 0.08,
+    "learning_rate": 0.12,
+    "max_grad_norm": 4.5,
+    "fixed_scale_digits": 15
+  },
+  "nominal_targets": {
+    "target_pull_mm_hr": 2.45,
+    "target_convexity_mm": 1.35
+  },
+  "stage_windows_ms": {
+    "seeding": [0, 3600000],
+    "necking": [3600000, 7200000],
+    "shoulder": [7200000, 14400000],
+    "body": [14400000, 43200000],
+    "tailing": [43200000, 50400000]
+  }
+}
